@@ -28,6 +28,16 @@ async function main(): Promise<void> {
     }
   }
 
+  // Shared mode for the VPS: one process serves every chat over loopback HTTP.
+  const httpPort = Number(process.env.EMAIL_MCP_HTTP_PORT ?? '');
+  if (httpPort > 0) {
+    const token = process.env.EMAIL_MCP_HTTP_TOKEN ?? '';
+    if (token.length < 32) throw new Error('EMAIL_MCP_HTTP_TOKEN must be set (32+ chars) in HTTP mode');
+    const { startHttpServer } = await import('./agni/http-server.js');
+    await startHttpServer(httpPort, token);
+    return;
+  }
+
   await startServer();
 }
 
