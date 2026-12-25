@@ -46,10 +46,26 @@ export interface AccountRemovalResult {
 
 const MICROSOFT_CONSENT_URL = 'https://account.live.com/consent/Manage';
 
+/**
+ * Renew an OAuth token this long before it expires. It has to stay above the
+ * 5 minutes at which google-auth-library starts renewing on its own, so that
+ * this class, which also saves the new token, always gets there first.
+ */
+const RENEW_BEFORE_EXPIRY_MS = 10 * 60 * 1000;
+
+/** Milliseconds until the token expires; undefined when there is no usable expiry. */
+function msUntilExpiry(creds: AccountCredentials | undefined): number | undefined {
+  if (!creds?.oauth?.expiry) return undefined;
+  const ms = new Date(creds.oauth.expiry).getTime() - Date.now();
+  return Number.isNaN(ms) ? undefined : ms;
+}
+
 export class AccountManager {
   private store: CredentialStore;
   private providers: Map<string, EmailProvider> = new Map();
   private credentials: Map<string, AccountCredentials> = new Map();
+  /** Connections being set up, so calls arriving together share one renewal. */
+  private connecting: Map<string, Promise<void>> = new Map();
 
   constructor(store?: CredentialStore) {
     this.store = store ?? new CredentialStore();
@@ -75,20 +91,19 @@ export class AccountManager {
   async getProvider(accountId: string): Promise<EmailProvider> {
     const existing = this.providers.get(accountId);
     if (existing) {
-      // Check if OAuth token has expired mid-session — reconnect if so
-      const creds = this.credentials.get(accountId);
-      if (creds?.oauth?.expiry) {
-        const expiryDate = new Date(creds.oauth.expiry);
-        const now = new Date();
-        if (!isNaN(expiryDate.getTime()) && expiryDate <= now) {
-          await this.disconnectAccount(accountId);
-          await this.connectAccount(accountId);
-          const refreshed = this.providers.get(accountId);
-          if (!refreshed) throw new Error(`Failed to reconnect account ${accountId} after token expiry`);
-          return refreshed;
-        }
+      const left = msUntilExpiry(this.credentials.get(accountId));
+      if (left === undefined || left > RENEW_BEFORE_EXPIRY_MS) return existing;
+
+      // Connect anew without disconnecting the old session first: another chat
+      // may still have a call running on it.
+      try {
+        await this.connectAccount(accountId);
+      } catch (error) {
+        // The current token still works, so a failed renewal can wait for the next call.
+        if (left > 0) return existing;
+        throw error;
       }
-      return existing;
+      return this.providers.get(accountId) ?? existing;
     }
 
     // Auto-connect if not connected
@@ -99,6 +114,14 @@ export class AccountManager {
   }
 
   async connectAccount(accountId: string): Promise<void> {
+    const running = this.connecting.get(accountId);
+    if (running) return running;
+    const attempt = this.connect(accountId).finally(() => this.connecting.delete(accountId));
+    this.connecting.set(accountId, attempt);
+    return attempt;
+  }
+
+  private async connect(accountId: string): Promise<void> {
     const creds = await this.store.get(accountId);
     if (!creds) throw new Error(`Account ${accountId} not found`);
 
@@ -214,11 +237,9 @@ export class AccountManager {
   private async refreshTokenIfNeeded(creds: AccountCredentials): Promise<void> {
     if (!creds.oauth?.expiry) return;
 
-    const expiryDate = new Date(creds.oauth.expiry);
-    const fiveMinutesFromNow = new Date(Date.now() + 5 * 60 * 1000);
-
     // Skip refresh if token is still valid (and expiry is a valid date)
-    if (!isNaN(expiryDate.getTime()) && expiryDate > fiveMinutesFromNow) return;
+    const left = msUntilExpiry(creds);
+    if (left !== undefined && left > RENEW_BEFORE_EXPIRY_MS) return;
 
     if (creds.provider === ProviderType.Gmail) {
       const auth = new GmailAuth(GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET);

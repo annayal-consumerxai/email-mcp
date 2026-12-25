@@ -46,14 +46,12 @@ vi.mock('../src/providers/imap/adapter.js', () => ({
 
 // Keep the real revokeGoogleGrant (its HTTP call is exercised against a
 // stubbed fetch below); only the OAuth client class is faked.
+const mockRefresh = vi.fn();
+
 vi.mock('../src/providers/gmail/auth.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/providers/gmail/auth.js')>()),
   GmailAuth: class {
-    refreshAccessToken = vi.fn().mockResolvedValue({
-      access_token: 'new-at',
-      refresh_token: 'rt',
-      expiry: new Date(Date.now() + 3600000).toISOString(),
-    });
+    refreshAccessToken = mockRefresh;
   },
 }));
 
@@ -106,6 +104,11 @@ describe('AccountManager', () => {
     fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     mockRemoveCachedAccount.mockReset();
+    mockRefresh.mockReset().mockImplementation(async () => ({
+      access_token: 'new-at',
+      refresh_token: 'rt',
+      expiry: new Date(Date.now() + 3600000).toISOString(),
+    }));
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'email-mcp-am-'));
     store = new CredentialStore(testDir);
     manager = new AccountManager(store);
@@ -130,6 +133,59 @@ describe('AccountManager', () => {
     await store.save(gmailCreds);
     const provider = await manager.getProvider('gmail-1');
     expect(provider.providerType).toBe('gmail');
+  });
+
+  describe('renewing a Gmail sign-in on a long-running server', () => {
+    const minutes = (n: number) => new Date(Date.now() + n * 60_000);
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await store.save({ ...gmailCreds, oauth: { ...gmailCreds.oauth!, expiry: minutes(60).toISOString() } });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('keeps the session while the token has plenty of time left', async () => {
+      const first = await manager.getProvider('gmail-1');
+      vi.setSystemTime(minutes(45));
+      expect(await manager.getProvider('gmail-1')).toBe(first);
+      expect(mockRefresh).not.toHaveBeenCalled();
+    });
+
+    it('renews before the token reaches its last 5 minutes', async () => {
+      await manager.getProvider('gmail-1');
+      vi.setSystemTime(minutes(54));
+      await manager.getProvider('gmail-1');
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      expect((await store.get('gmail-1'))?.oauth?.access_token).toBe('new-at');
+    });
+
+    it('renews once when several chats ask at the same moment', async () => {
+      const old = await manager.getProvider('gmail-1');
+      vi.setSystemTime(minutes(54));
+      const got = await Promise.all([1, 2, 3].map(() => manager.getProvider('gmail-1')));
+      expect(mockRefresh).toHaveBeenCalledTimes(1);
+      expect(new Set(got).size).toBe(1);
+      // A call that is still running on the old session must not be cut off.
+      expect(old.disconnect).not.toHaveBeenCalled();
+    });
+
+    it('keeps using a token that still works when Google cannot be reached', async () => {
+      const first = await manager.getProvider('gmail-1');
+      vi.setSystemTime(minutes(54));
+      mockRefresh.mockRejectedValueOnce(new Error('fetch failed'));
+      expect(await manager.getProvider('gmail-1')).toBe(first);
+      await manager.getProvider('gmail-1');
+      expect(mockRefresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports the failure once the token has really expired', async () => {
+      await manager.getProvider('gmail-1');
+      vi.setSystemTime(minutes(61));
+      mockRefresh.mockRejectedValue(new Error('invalid_grant'));
+      await expect(manager.getProvider('gmail-1')).rejects.toThrow('invalid_grant');
+    });
   });
 
   it('auto-connects when getting provider', async () => {
