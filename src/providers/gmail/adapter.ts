@@ -20,6 +20,7 @@ import type {
 import { ProviderType } from '../../models/types.js';
 import { mapGmailLabel, mapGmailMessage, buildGmailQuery, extractBody } from './mapper.js';
 import { buildMimeMessage, fromAddress } from '../mime.js';
+import { GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET } from '../../oauth-config.js';
 
 export class GmailAdapter implements EmailProvider {
   readonly providerType: ProviderTypeValue = ProviderType.Gmail;
@@ -36,7 +37,9 @@ export class GmailAdapter implements EmailProvider {
     this.email = credentials.email;
     this.accountName = credentials.name;
 
-    const auth = new OAuth2Client();
+    // The library renews the token itself once it has under 5 minutes left.
+    // Google answers "invalid_request" to that unless the request names our app.
+    const auth = new OAuth2Client(GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET);
     auth.setCredentials({
       access_token: credentials.oauth.access_token,
       refresh_token: credentials.oauth.refresh_token,

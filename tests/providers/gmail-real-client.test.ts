@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { GmailAdapter } from '../../src/providers/gmail/adapter.js';
 import { GmailAuth } from '../../src/providers/gmail/auth.js';
 import { ProviderType } from '../../src/models/types.js';
+import { GMAIL_CLIENT_ID } from '../../src/oauth-config.js';
 
 /**
  * Runs the real googleapis, google-auth-library and gaxios stack (no mocks)
@@ -39,6 +40,10 @@ describe('Gmail through the real Google client libraries', () => {
               ],
             }),
           );
+        } else if (req.method === 'POST' && req.url === '/token' && !new URLSearchParams(body).get('client_id')) {
+          // What Google answers when a refresh request names no app.
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'invalid_request', error_description: 'Could not determine client ID from request.' }));
         } else if (req.method === 'POST' && req.url === '/token') {
           res.end(JSON.stringify({ access_token: 'fresh-access-token', expires_in: 3599, token_type: 'Bearer' }));
         } else if (req.method === 'POST' && req.url?.startsWith('/gmail/v1/users/me/labels')) {
@@ -54,11 +59,15 @@ describe('Gmail through the real Google client libraries', () => {
     rootUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
   });
 
+  beforeEach(() => {
+    seen.length = 0;
+  });
+
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  async function connectedAdapter(): Promise<GmailAdapter> {
+  async function connectedAdapter(expiresInMs = 3600_000): Promise<GmailAdapter> {
     const adapter = new GmailAdapter();
     await adapter.connect({
       id: 'gmail-1',
@@ -68,14 +77,19 @@ describe('Gmail through the real Google client libraries', () => {
       oauth: {
         access_token: 'live-access-token',
         refresh_token: 'refresh-token',
-        expiry: new Date(Date.now() + 3600_000).toISOString(),
+        expiry: new Date(Date.now() + expiresInMs).toISOString(),
       },
     });
     // The adapter built its Gmail client with google.gmail({ version, auth });
     // point that same client at the local server. googleapis rewrites every
     // request URL onto the client's rootUrl option, so nothing reaches Google.
-    const gmail = (adapter as unknown as { gmail: { context: { _options: { rootUrl?: string } } } }).gmail;
+    const gmail = (
+      adapter as unknown as {
+        gmail: { context: { _options: { rootUrl?: string; auth: { endpoints: { oauth2TokenUrl: string } } } } };
+      }
+    ).gmail;
     gmail.context._options.rootUrl = rootUrl;
+    gmail.context._options.auth.endpoints.oauth2TokenUrl = `${rootUrl}token`;
     return adapter;
   }
 
@@ -87,6 +101,22 @@ describe('Gmail through the real Google client libraries', () => {
     const request = seen.find((s) => s.method === 'GET');
     expect(request?.url).toBe('/gmail/v1/users/me/labels');
     expect(request?.authorization).toBe('Bearer live-access-token');
+  });
+
+  // google-auth-library renews a token by itself once it has under 5 minutes
+  // left. Without our client id Google refused that with "invalid_request", so
+  // every mailbox failed for the last 5 minutes of each hour-long token.
+  it.each([
+    ['in its last 5 minutes', 3 * 60_000],
+    ['already expired', -60_000],
+  ])('renews a token that is %s and carries on', async (_label, expiresInMs) => {
+    const adapter = await connectedAdapter(expiresInMs);
+    const result = await adapter.testConnection();
+
+    expect(result).toEqual({ success: true, folderCount: 2 });
+    const refresh = seen.find((s) => s.url === '/token');
+    expect(new URLSearchParams(refresh!.body).get('client_id')).toBe(GMAIL_CLIENT_ID);
+    expect(seen.find((s) => s.method === 'GET')?.authorization).toBe('Bearer fresh-access-token');
   });
 
   it('creates a nested label with a JSON body', async () => {
