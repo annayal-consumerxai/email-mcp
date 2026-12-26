@@ -36,7 +36,8 @@ export function textToHtml(text: string): string {
   return `<div dir="ltr">${escapeHtml(text).replace(/\r?\n/g, '<br>')}</div>`;
 }
 
-// The "-- " line (RFC 3676 section 4.3) opens a signature in plain text.
+// The "-- " line (RFC 3676 section 4.3) opens a signature in plain text. We
+// no longer write one, but a body that carries it already has a signature.
 const TEXT_DELIMITER = /^-- \r?$/m;
 // Where quoted history starts: Gmail's quote containers in HTML, and in text
 // the forward header this server writes or a reply attribution line.
@@ -48,22 +49,26 @@ export function hasSignature(body: Body): boolean {
   return /\bgmail_signature\b/.test(body.html ?? '') || TEXT_DELIMITER.test(body.text ?? '');
 }
 
-/** The signature in Gmail's markup, and its plain-text rendering. */
+/**
+ * The signature in Gmail's markup, and its plain-text rendering. An's rule
+ * (Dec 26 2026): no "-- " line and no blank line above the signature, so it
+ * sits right under the sign-off, the way his own sent mail looks.
+ */
 export function renderSignature(signatureHtml: string): { html: string; text: string } {
   return {
-    html:
-      '<span class="gmail_signature_prefix">-- </span><br>' +
-      `<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature">${signatureHtml}</div>`,
-    text: `-- \n${htmlToText(signatureHtml)}`,
+    html: `<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature">${signatureHtml}</div>`,
+    text: htmlToText(signatureHtml),
   };
 }
 
-function insertBefore(content: string, quote: RegExp, block: string, separator: string): string {
+function insertBefore(content: string, quote: RegExp, block: string, joinAbove: string, joinBelow: string): string {
   const match = quote.exec(content);
   const at = match ? match.index : content.length;
   const before = content.slice(0, at).replace(/\s+$/, '');
   const after = content.slice(at);
-  return [before, block, after].filter(Boolean).join(separator);
+  let out = before ? before + joinAbove + block : block;
+  if (after) out += joinBelow + after;
+  return out;
 }
 
 /**
@@ -76,8 +81,8 @@ export function withSignature(body: Body, signatureHtml: string): Body {
   const html = body.html ?? (body.text ? textToHtml(body.text) : '');
   const text = body.text ?? (body.html ? htmlToText(body.html) : '');
   return {
-    html: insertBefore(html, HTML_QUOTE, `<div>${signature.html}</div>`, '<br>'),
-    text: insertBefore(text, TEXT_QUOTE, signature.text, '\n\n'),
+    html: insertBefore(html, HTML_QUOTE, `<div>${signature.html}</div>`, '', '<br>'),
+    text: insertBefore(text, TEXT_QUOTE, signature.text, '\n', '\n\n'),
   };
 }
 
@@ -123,6 +128,11 @@ export async function resolveSignature(
         reason: `${found.sendAs} has no signature in Gmail's settings.`,
       },
     };
+  }
+  // A text-only body passed back from a draft has no "-- " line to spot any
+  // more, so look for the signature's own text in it before adding it again.
+  if (!body.html && body.text && body.text.replace(/\r\n/g, '\n').includes(renderSignature(found.html).text)) {
+    return { body, signature: { status: 'already_present' } };
   }
   return { body: withSignature(body, found.html), signature: { status: 'added', sendAs: found.sendAs } };
 }

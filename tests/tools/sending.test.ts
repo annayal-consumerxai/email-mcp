@@ -893,8 +893,9 @@ describe('Sending tools', () => {
         const result = await callTool(server, tool, { accountId: 'acct-1', ...args });
         expect(outcome(result)).toEqual({ status: 'added', sendAs: 'founder@example.com' });
         expect(count(body().html)).toBe(1);
-        expect(body().html).toContain('<span class="gmail_signature_prefix">-- </span>');
-        expect(body().text).toContain('-- \nMarlin Jai Pohl');
+        expect(body().html).not.toContain('gmail_signature_prefix');
+        expect(body().text).toContain('Hi\nMarlin Jai Pohl');
+        expect(body().text).not.toMatch(/^-- $/m);
       });
 
       it('leaves the body alone with signature: false', async () => {
@@ -951,15 +952,15 @@ describe('Sending tools', () => {
       expect(count(updateBody(1).html)).toBe(1);
       // Or only the text part of it.
       await update({ text: first.text!.replace('First', 'Third') });
-      expect(updateBody(2).text!.split('-- \n').length - 1).toBe(1);
+      expect(updateBody(2).text!.split('Marlin Jai Pohl').length - 1).toBe(1);
       expect(updateBody(2).html).toBeUndefined();
     });
 
     it('email_forward places the signature between the note and the forwarded message', async () => {
       await callTool(server, 'email_forward', { accountId: 'acct-1', emailId: 'msg-1', to: [{ email: 'd@example.com' }], body: { text: 'FYI' } });
       const { text, html } = sentBody();
-      expect(text!.indexOf('FYI')).toBeLessThan(text!.indexOf('-- \nMarlin'));
-      expect(text!.indexOf('-- \nMarlin')).toBeLessThan(text!.indexOf('Forwarded message'));
+      expect(text!.indexOf('FYI')).toBeLessThan(text!.indexOf('Marlin'));
+      expect(text!.indexOf('Marlin')).toBeLessThan(text!.indexOf('Forwarded message'));
       expect(html!.indexOf('gmail_signature')).toBeLessThan(html!.indexOf('class="gmail_quote"'));
     });
 
