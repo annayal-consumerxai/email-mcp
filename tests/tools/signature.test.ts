@@ -18,11 +18,11 @@ describe('signature helpers', () => {
   describe('renderSignature', () => {
     it("uses Gmail's own markup and a plain-text rendering", () => {
       const rendered = renderSignature(SIG);
-      expect(rendered.html).toBe(
-        '<span class="gmail_signature_prefix">-- </span><br>' +
-          `<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature">${SIG}</div>`,
-      );
-      expect(rendered.text).toBe('-- \nMarlin\nmarlinjai.com [https://marlinjai.com]');
+      expect(rendered.html).toBe(`<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature">${SIG}</div>`);
+      expect(rendered.text).toBe('Marlin\nmarlinjai.com [https://marlinjai.com]');
+      // No "-- " line and no blank line above it (An, Dec 26 2026).
+      expect(rendered.html).not.toContain('gmail_signature_prefix');
+      expect(rendered.text).not.toContain('-- ');
     });
   });
 
@@ -45,19 +45,19 @@ describe('signature helpers', () => {
   describe('withSignature', () => {
     it('appends to both parts of an HTML body', () => {
       const body = withSignature({ text: 'Hi', html: '<p>Hi</p>' }, SIG);
-      expect(body.html).toBe(`<p>Hi</p><br><div>${renderSignature(SIG).html}</div>`);
-      expect(body.text).toBe(`Hi\n\n${renderSignature(SIG).text}`);
+      expect(body.html).toBe(`<p>Hi</p><div>${renderSignature(SIG).html}</div>`);
+      expect(body.text).toBe(`Hi\n${renderSignature(SIG).text}`);
     });
 
     it('gives a text-only body an HTML part, escaped, so the signature keeps its logo and links', () => {
       const body = withSignature({ text: 'a < b\nnext line' }, SIG);
-      expect(body.html).toBe(`<div dir="ltr">a &lt; b<br>next line</div><br><div>${renderSignature(SIG).html}</div>`);
-      expect(body.text).toBe(`a < b\nnext line\n\n${renderSignature(SIG).text}`);
+      expect(body.html).toBe(`<div dir="ltr">a &lt; b<br>next line</div><div>${renderSignature(SIG).html}</div>`);
+      expect(body.text).toBe(`a < b\nnext line\n${renderSignature(SIG).text}`);
     });
 
     it('derives the text part of an HTML-only body', () => {
       const body = withSignature({ html: '<p>Hello there</p>' }, SIG);
-      expect(body.text).toBe(`Hello there\n\n${renderSignature(SIG).text}`);
+      expect(body.text).toBe(`Hello there\n${renderSignature(SIG).text}`);
     });
 
     it('places the signature above quoted history, like Gmail', () => {
@@ -65,16 +65,16 @@ describe('signature helpers', () => {
       const text = 'Sure.\n\nOn Mon, 27 Oct 2026, Bob <bob@example.com> wrote:\n> old';
       const body = withSignature({ html, text }, SIG);
       expect(body.html).toBe(
-        `<p>Sure.</p><br><div>${renderSignature(SIG).html}</div><br><div class="gmail_quote"><div>On Mon, Bob wrote:</div><blockquote>old</blockquote></div>`,
+        `<p>Sure.</p><div>${renderSignature(SIG).html}</div><br><div class="gmail_quote"><div>On Mon, Bob wrote:</div><blockquote>old</blockquote></div>`,
       );
       expect(body.text).toBe(
-        `Sure.\n\n${renderSignature(SIG).text}\n\nOn Mon, 27 Oct 2026, Bob <bob@example.com> wrote:\n> old`,
+        `Sure.\n${renderSignature(SIG).text}\n\nOn Mon, 27 Oct 2026, Bob <bob@example.com> wrote:\n> old`,
       );
     });
 
     it('places it above a forwarded message in text', () => {
       const body = withSignature({ text: 'FYI\n---------- Forwarded message ----------\nFrom: a' }, SIG);
-      expect(body.text).toBe(`FYI\n\n${renderSignature(SIG).text}\n\n---------- Forwarded message ----------\nFrom: a`);
+      expect(body.text).toBe(`FYI\n${renderSignature(SIG).text}\n\n---------- Forwarded message ----------\nFrom: a`);
     });
 
     it('stands alone in an empty body', () => {
